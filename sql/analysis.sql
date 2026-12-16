@@ -13,10 +13,17 @@ SELECT diagnosis, COUNT(DISTINCT patient_id) AS patients FROM diagnoses
 GROUP BY diagnosis ORDER BY patients DESC
 LIMIT 10;
 
--- Q5. Which long-term (still active) conditions affect 100+ patients?
+-- Q4. Which long-term (still active) conditions affect 100+ patients?
 SELECT diagnosis, COUNT(DISTINCT patient_id) AS patients FROM diagnoses
 WHERE is_active = 1 GROUP BY diagnosis HAVING COUNT(DISTINCT patient_id) >= 100
 ORDER BY patients DESC;
+
+-- Q5. What types of visits do we handle most?
+SELECT visit_type, COUNT(*) AS total_visits,
+       ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM visits), 1) AS pct_of_visits
+FROM visits
+GROUP BY visit_type
+ORDER BY total_visits DESC;
 
 -- Q6. Which 10 hospitals are the busiest?
 SELECT h.hospital_name, h.city, COUNT(v.visit_id) AS total_visits
@@ -110,3 +117,78 @@ FROM (
 ) ranked
 WHERE rn = 1
 ORDER BY visits DESC;
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- views
+-- Every time we want names instead of IDs, we write the same 3 JOINs again (visits + patients + hospitals + insurance)
+CREATE VIEW visit_details AS
+SELECT CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
+	   v.visit_id,
+       v.start_time,
+       v.visit_type,
+       h.hospital_name,
+       i.insurance_name,
+       i.insurance_type,
+       v.total_cost,
+       v.insurance_paid,
+       v.patient_paid
+FROM visits v
+JOIN patients p  ON v.patient_id = p.patient_id
+JOIN hospitals h ON v.hospital_id = h.hospital_id
+JOIN insurance i ON v.insurance_id = i.insurance_id;
+
+SELECT * FROM visit_details LIMIT 5;
+
+-- . How much do patients pay for emergency visits, by insurance type?
+SELECT insurance_type,
+       COUNT(*) AS visits,
+       ROUND(SUM(patient_paid)) AS paid_by_patients
+FROM visit_details
+WHERE visit_type = 'Emergency'
+GROUP BY insurance_type;
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- stored Procedure
+-- A manager asks: "Show me the top 5 hospitals for emergency visits." Next day: "…now for inpatient visits."
+
+DELIMITER //
+
+CREATE PROCEDURE top_hospitals(IN chosen_type VARCHAR(20))
+BEGIN
+    SELECT hospital_name,
+           COUNT(*) AS total_visits
+    FROM visit_details
+    WHERE visit_type = chosen_type
+    GROUP BY hospital_name
+    ORDER BY total_visits DESC
+    LIMIT 5;
+END //
+
+DELIMITER ;
+
+CALL top_hospitals('Emergency');
+CALL top_hospitals('Inpatient');
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-- TRIGGER
+-- stop impossible patient records (born in the future, died before birth), and make sure is_deceased always matches death_date.
+
+DELIMITER //
+
+CREATE TRIGGER check_new_patient
+BEFORE INSERT ON patients
+FOR EACH ROW
+BEGIN
+    IF NEW.birth_date > CURDATE() THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Error: birth date cannot be in the future';
+    END IF;
+
+    IF NEW.death_date IS NOT NULL AND NEW.death_date < NEW.birth_date THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Error: death date cannot be before birth date';
+    END IF;
+
+    SET NEW.is_deceased = (NEW.death_date IS NOT NULL);
+END //
+
+DELIMITER ;
